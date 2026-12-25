@@ -23,6 +23,7 @@
 | 依赖 | 许可证 | 来源与归属 |
 | --- | --- | --- |
 | Wails v3.0.0 | MIT | [wailsapp/wails](https://github.com/wailsapp/wails)，Copyright (c) 2018-Present Lea Anthony |
+| golang.org/x/image v0.45.0 | BSD-3-Clause | [golang/image](https://go.googlesource.com/image)，Copyright 2009 The Go Authors |
 | golang.org/x/sys v0.48.0 | BSD-3-Clause | [golang/sys](https://github.com/golang/sys)，Copyright 2009 The Go Authors |
 | @wailsio/runtime 3.0.0 | MIT | [wailsapp/wails](https://github.com/wailsapp/wails)，使用 Wails 仓库许可 |
 | Vue 3.5.24 | MIT | [vuejs/core](https://github.com/vuejs/core)，Copyright (c) 2018-present, Yuxi (Evan) You |

@@ -19,6 +19,8 @@ type snapshotTicket struct {
 // invalidateSnapshotsLocked 同时取消门内请求与等待者，快速暂停恢复也不能接纳暂停前的样本。
 func (s *Service) invalidateSnapshotsLocked() {
 	s.snapshotEpoch++
+	// 断开、切换或暂停后立即释放预览缓存，旧请求仍由父上下文取消。
+	s.petScreenshot = nil
 	if s.snapshotCancel != nil {
 		s.snapshotCancel()
 	}

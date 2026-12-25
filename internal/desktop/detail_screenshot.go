@@ -23,7 +23,7 @@ func screenshotURL(entry notification.Entry) string {
 // bubblePayload 只广播文字和预览地址，避免多个窗口复制截图数据。
 func bubblePayload(entry notification.Entry) map[string]any {
 	return map[string]any{"text": entry.Message, "kind": entry.Kind,
-		"screenshotUrl": screenshotURL(entry), "screenshotFailed": entry.ScreenshotFailed}
+		"screenshotUrl": screenshotURL(entry), "screenshotFailed": entry.ScreenshotFailed, "screenshotPending": entry.ScreenshotPending}
 }
 
 // ServeDetailScreenshot 向气泡提供当前详情的 JPEG，旧地址、已过期的通知和旧连接均无法取图。
@@ -47,7 +47,7 @@ func (d *DesktopService) ServeDetailScreenshot(w http.ResponseWriter, r *http.Re
 	if !d.stopped() && d.presentationVisibleLocked() && d.notices.center != nil &&
 		r.URL.Path == screenshotURL(d.bubbleEntry) && d.prefs.Notifications.Bubble && !d.prefs.Notifications.QuietHoursEnabled {
 		deadline, timed := d.notices.center.NextDeadline()
-		if timed && time.Now().Before(deadline) && notificationScope(d.service.GetState()) == d.notices.scope {
+		if timed && time.Now().Before(deadline) && notificationScope(d.service.GetPetDetailState()) == d.notices.scope {
 			data = d.bubbleEntry.Screenshot
 		}
 	}

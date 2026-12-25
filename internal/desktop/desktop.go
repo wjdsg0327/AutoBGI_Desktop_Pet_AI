@@ -18,12 +18,21 @@ import (
 
 // DesktopService 的绑定只操作本程序窗口和当前连接网页，没有通用进程或 URL 能力。
 type DesktopService struct {
-	app                  *application.App
-	service              *service.Service
-	pet                  *application.WebviewWindow
-	panel                *application.WebviewWindow
-	bubble               *application.WebviewWindow
-	bubbleCreating       bool
+	app            *application.App
+	service        *service.Service
+	pet            *application.WebviewWindow
+	panel          *application.WebviewWindow
+	bubble         *application.WebviewWindow
+	bubbleCreating bool
+	// 托盘提示独立于桌宠气泡，来源身份用于拒绝迟到的窗口回调。
+	trayToastScope       notification.Scope
+	trayToastCreating    bool
+	trayToast            *application.WebviewWindow
+	trayToastReady       bool
+	trayToastPending     string
+	trayToastMessage     string
+	trayToastSequence    uint64
+	trayToastTimer       *time.Timer
 	tray                 *application.SystemTray
 	mu                   sync.Mutex
 	prefs                profile.Preferences
@@ -364,8 +373,8 @@ func (d *DesktopService) presentationLocked() map[string]any {
 		keywordTrigger = d.triggerPayloadLocked(*d.activeKeywordTrigger)
 	}
 	return map[string]any{"visible": d.presentationVisibleLocked(), "panelVisible": d.panelVisible, "action": action, "revision": d.presentationRevision, "text": d.bubbleEntry.Message, "kind": d.bubbleEntry.Kind,
-		"screenshotUrl": screenshotURL(d.bubbleEntry), "screenshotFailed": d.bubbleEntry.ScreenshotFailed, "warning": d.hostWarningLocked(shortcut.Warning), "recoveryShortcut": shortcut, "keywordTrigger": keywordTrigger,
-		"panelSection": d.panelNavigation.section, "panelTarget": d.panelNavigation.target, "panelSectionRevision": d.panelNavigation.revision}
+		"screenshotUrl": screenshotURL(d.bubbleEntry), "screenshotFailed": d.bubbleEntry.ScreenshotFailed, "screenshotPending": d.bubbleEntry.ScreenshotPending, "warning": d.hostWarningLocked(shortcut.Warning), "recoveryShortcut": shortcut, "keywordTrigger": keywordTrigger,
+		"trayNotice": d.trayToastMessage, "trayNoticeRevision": d.trayToastSequence, "panelSection": d.panelNavigation.section, "panelTarget": d.panelNavigation.target, "panelSectionRevision": d.panelNavigation.revision}
 }
 
 // keywordTriggerVisibleLocked 只补取仍在当前队列和有效连接中的动作，确认等待超时后不再暴露。
@@ -1272,6 +1281,17 @@ func (d *DesktopService) queueLogAction(trigger service.LogTrigger, pickup bool)
 		d.keywordActions = nil
 	}
 	d.syncFaintLocked(state, now)
+	if !d.presentationVisibleLocked() {
+		// 桌宠隐藏时跳过动画队列，改为在托盘附近显示轻量消息。
+		showToast := !pickup && trigger.Action != "eat" && d.trayNoticeAllowedLocked(d.notices.scope) &&
+			state.Preferences.Notifications.Bubble && !state.Preferences.Notifications.QuietHoursEnabled
+		scope := d.notices.scope
+		d.mu.Unlock()
+		if showToast {
+			d.showTrayNotice("关键词触发："+trigger.Keyword, scope, &trigger)
+		}
+		return
+	}
 	d.logActionSequence++
 	trigger.ID = d.logActionSequence
 	id := logActionID(trigger)
@@ -1349,7 +1369,6 @@ func (d *DesktopService) StartKeywordTrigger(id uint64, generation uint64, attem
 		return false
 	}
 	// 只有普通关键词动作在首帧确认后播放当前规则的独立音效，拾取动作始终不播放。
-	soundType := profile.NormalizeKeywordSoundType(trigger.SoundType)
 	playSound := trigger.Action != "eat" && trigger.SoundEnabled
 	entryID := logActionID(*trigger)
 	// 等待期限内确认后才启动五秒，前端与气泡共用本次动作的绝对截止时间。
@@ -1361,11 +1380,170 @@ func (d *DesktopService) StartKeywordTrigger(id uint64, generation uint64, attem
 	d.keywordTriggerUntil = plan.deadline
 	d.prepareBubbleLocked(plan)
 	d.mu.Unlock()
-	if playSound && (soundType != profile.KeywordSoundTypeCustom || d.service.KeywordSoundAvailable()) {
-		playKeywordSound(soundType, d.service.KeywordSoundPath())
+	if playSound {
+		d.playLogTriggerSound(*trigger)
 	}
 	d.dispatchConfirmedKeywordBubble(plan, generation)
 	return true
+}
+
+// playLogTriggerSound 按命中规则播放独立音效，并在自定义文件失效时安静跳过。
+func (d *DesktopService) playLogTriggerSound(trigger service.LogTrigger) {
+	if trigger.Action == "eat" || !trigger.SoundEnabled {
+		return
+	}
+	soundType := profile.NormalizeKeywordSoundType(trigger.SoundType)
+	if soundType == profile.KeywordSoundTypeNone ||
+		(soundType == profile.KeywordSoundTypeCustom && !d.service.KeywordSoundAvailable()) {
+		return
+	}
+	playKeywordSound(soundType, d.service.KeywordSoundPath())
+}
+
+// trayNoticeAllowedLocked 在排队及实际展示时复核当前策略和完整连接身份。
+func (d *DesktopService) trayNoticeAllowedLocked(scope notification.Scope) bool {
+	if d.stopped() || d.presentationVisibleLocked() || d.sleeping || d.powerSleepingIntent ||
+		!d.prefs.Notifications.Bubble || d.prefs.Notifications.QuietHoursEnabled || d.notices.scope != scope {
+		return false
+	}
+	if d.service != nil {
+		state := d.service.GetState()
+		return notificationScope(state) == scope && state.Preferences.Notifications.Bubble &&
+			!state.Preferences.Notifications.QuietHoursEnabled
+	}
+	return true
+}
+
+// showTrayNotice 在 UI 队列中展示通用或关键词提示，所有原生调用均在桌面锁外执行。
+func (d *DesktopService) showTrayNotice(message string, scope notification.Scope, trigger *service.LogTrigger) {
+	if d.app == nil || strings.TrimSpace(message) == "" || d.stopped() {
+		return
+	}
+	application.InvokeAsync(func() {
+		if d.stopped() {
+			return
+		}
+		d.mu.Lock()
+		if !d.trayNoticeAllowedLocked(scope) {
+			d.mu.Unlock()
+			return
+		}
+		toast := d.trayToast
+		create := toast == nil
+		if create && d.trayToastCreating {
+			d.mu.Unlock()
+			return
+		}
+		if create {
+			d.trayToastCreating = true
+		}
+		d.mu.Unlock()
+		if toast == nil {
+			toast = application.NewWindow(application.WebviewWindowOptions{
+				Name: "tray-notice", Title: "芙宁娜桌宠", URL: "/?view=tray-notice", Width: 320, Height: 76,
+				Frameless: true, DisableResize: true, Hidden: true, AlwaysOnTop: true,
+				BackgroundType: application.BackgroundTypeTransparent, IgnoreMouseEvents: true,
+				Permissions: deniedPermissions(),
+				Windows:     application.WindowsWindow{HiddenOnTaskbar: true, DisableFramelessWindowDecorations: true, ExStyle: petExStyle(true), Permissions: deniedWindowsPermissions()},
+			})
+			d.mu.Lock()
+			d.trayToast = toast
+			d.trayToastCreating = false
+			d.trayToastReady = false
+			d.mu.Unlock()
+			toast.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+				application.InvokeAsync(func() {
+					d.mu.Lock()
+					if d.stopped() || d.trayToast != toast {
+						d.mu.Unlock()
+						return
+					}
+					d.trayToastReady = true
+					pending := d.trayToastPending
+					d.trayToastPending = ""
+					sequence := d.trayToastSequence
+					d.mu.Unlock()
+					if pending != "" {
+						d.presentTrayToast(toast, pending, sequence)
+					}
+				})
+			})
+			d.app.Window.Add(toast)
+		}
+		d.mu.Lock()
+		if !d.trayNoticeAllowedLocked(scope) {
+			d.mu.Unlock()
+			return
+		}
+		d.trayToastScope = scope
+		d.trayToastSequence++
+		sequence := d.trayToastSequence
+		d.trayToastMessage = message
+		if !d.trayToastReady {
+			d.trayToastPending = message
+			d.mu.Unlock()
+			if trigger != nil {
+				d.playLogTriggerSound(*trigger)
+			}
+			if create {
+				toast.Run()
+			}
+			return
+		}
+		d.mu.Unlock()
+		if trigger != nil {
+			d.playLogTriggerSound(*trigger)
+		}
+		if create {
+			toast.Run()
+			return
+		}
+		d.presentTrayToast(toast, message, sequence)
+	})
+}
+
+// presentTrayToast 仅显示最新命中，重复消息重置自动收起计时。
+func (d *DesktopService) presentTrayToast(toast *application.WebviewWindow, message string, sequence uint64) {
+	d.mu.Lock()
+	if !d.trayNoticeAllowedLocked(d.trayToastScope) || d.trayToast != toast || sequence != d.trayToastSequence {
+		d.mu.Unlock()
+		return
+	}
+	if d.trayToastTimer != nil {
+		d.trayToastTimer.Stop()
+	}
+	d.trayToastMessage = message
+	d.trayToastTimer = time.AfterFunc(3500*time.Millisecond, func() {
+		application.InvokeAsync(func() {
+			d.mu.Lock()
+			valid := !d.stopped() && d.trayToast == toast && d.trayToastSequence == sequence
+			if valid {
+				d.trayToastSequence++
+				sequence = d.trayToastSequence
+				d.trayToastMessage = ""
+			}
+			d.mu.Unlock()
+			if valid {
+				toast.Hide()
+				d.app.Event.Emit("pet:tray-notice", map[string]any{"text": "", "revision": sequence})
+			}
+		})
+	})
+	d.mu.Unlock()
+	if d.tray != nil {
+		if err := d.tray.PositionWindow(toast, 52); err != nil {
+			toast.SetPosition(0, 0)
+		}
+	}
+	// 原生定位可能重入偏好更新，显示前再次核对来源与门禁。
+	d.mu.Lock()
+	valid := d.trayToast == toast && sequence == d.trayToastSequence && d.trayNoticeAllowedLocked(d.trayToastScope)
+	d.mu.Unlock()
+	if !valid {
+		return
+	}
+	d.app.Event.Emit("pet:tray-notice", map[string]any{"text": message, "revision": sequence})
+	toast.Show()
 }
 
 // matchesLogAttemptLocked 同时核对动作身份和每次重新派发的独立轮次。
@@ -1484,6 +1662,40 @@ func (d *DesktopService) logTriggerLocked(id string) (service.LogTrigger, bool) 
 
 // dispatchBubble 按实际工作区布置独立窗口，原生创建、隐藏和显示均在锁外执行且不抢焦点。
 func (d *DesktopService) dispatchBubble(plan bubblePlan) {
+	// 提示提取在锁内完成，展示统一排入 UI 线程；已见通知不会因后续轮询再次进入此批次。
+	d.mu.Lock()
+	tray, scope := d.notices.trayNotices, d.notices.scope
+	d.notices.trayNotices = nil
+	d.mu.Unlock()
+	// 已展示或等待前端就绪的提示同样受最新策略约束，切换连接后不能保留旧内容。
+	if d.app != nil {
+		application.InvokeAsync(func() {
+			d.mu.Lock()
+			toast := d.trayToast
+			hide := toast != nil && !d.trayNoticeAllowedLocked(d.trayToastScope)
+			if hide {
+				d.trayToastSequence++
+				d.trayToastMessage, d.trayToastPending = "", ""
+				if d.trayToastTimer != nil {
+					d.trayToastTimer.Stop()
+					d.trayToastTimer = nil
+				}
+			}
+			sequence := d.trayToastSequence
+			d.mu.Unlock()
+			if hide {
+				toast.Hide()
+				d.app.Event.Emit("pet:tray-notice", map[string]any{"text": "", "revision": sequence})
+			}
+		})
+	}
+	if len(tray) > 0 {
+		messages := make([]string, 0, len(tray))
+		for _, entry := range tray {
+			messages = append(messages, entry.Message)
+		}
+		d.showTrayNotice(strings.Join(messages, "\n"), scope, nil)
+	}
 	if !plan.changed {
 		return
 	}
@@ -1907,6 +2119,10 @@ func (d *DesktopService) Shutdown() {
 	d.drag.invalidate()
 	d.bubbleVersion++
 	d.bubbleTimerVersion++
+	if d.trayToastTimer != nil {
+		d.trayToastTimer.Stop()
+		d.trayToastTimer = nil
+	}
 	if d.bubbleTimer != nil {
 		d.bubbleTimer.Stop()
 		d.bubbleTimer = nil

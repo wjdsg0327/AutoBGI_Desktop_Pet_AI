@@ -22,27 +22,29 @@ import (
 
 // Service 的唯一采集循环向所有窗口分发状态，窗口关闭不会复制或销毁连接。
 type Service struct {
-	mu                  sync.Mutex
-	config              profile.Config
-	store               *storage.Store
-	skinStore           *skin.Manager
-	credentials         credential.Store
-	sessionKeys         map[string]string
-	state               AppState
-	emit                func(AppState)
-	logTriggerEmit      func(LogTrigger)
-	logTriggerSequence  uint64
-	logPickupEmit       func(LogPickup)
-	logPickupSequence   uint64
-	cancel              context.CancelFunc
-	connectionCtx       context.Context
-	requestCancel       context.CancelFunc
-	snapshotGate        chan struct{}
-	snapshotContext     context.Context
-	snapshotCancel      context.CancelFunc
-	snapshotEpoch       uint64
-	snapshotSequence    uint64
-	snapshotObserved    uint64
+	mu                 sync.Mutex
+	config             profile.Config
+	store              *storage.Store
+	skinStore          *skin.Manager
+	credentials        credential.Store
+	sessionKeys        map[string]string
+	state              AppState
+	emit               func(AppState)
+	logTriggerEmit     func(LogTrigger)
+	logTriggerSequence uint64
+	logPickupEmit      func(LogPickup)
+	logPickupSequence  uint64
+	cancel             context.CancelFunc
+	connectionCtx      context.Context
+	requestCancel      context.CancelFunc
+	snapshotGate       chan struct{}
+	snapshotContext    context.Context
+	snapshotCancel     context.CancelFunc
+	snapshotEpoch      uint64
+	snapshotSequence   uint64
+	snapshotObserved   uint64
+	// 截图按连接和暂停周期共用在途请求，短时间内重复查看只复用缩略图。
+	petScreenshot       *petScreenshotRequest
 	client              *autobgi.Client
 	adapter             autobgi.AutoBGIAdapter
 	refresh             chan struct{}

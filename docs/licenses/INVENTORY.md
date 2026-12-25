@@ -6,6 +6,7 @@
 | --- | --- | --- | --- |
 | Go-xdg | v0.5.3 | Go-xdg-LICENSE.txt | Go 模块缓存 / github.com/adrg/xdg@v0.5.3 |
 | Go-go-ole | v1.3.0 | Go-go-ole-LICENSE.txt | Go 模块缓存 / github.com/go-ole/go-ole@v1.3.0 |
+| Go-x-image | v0.45.0 | Go-x-image-LICENSE.txt | Go 模块缓存 / golang.org/x/image@v0.45.0 |
 | Go-go-colorable | v0.1.14 | Go-go-colorable-LICENSE.txt | Go 模块缓存 / github.com/mattn/go-colorable@v0.1.14 |
 | Go-go-isatty | v0.0.20 | Go-go-isatty-LICENSE.txt | Go 模块缓存 / github.com/mattn/go-isatty@v0.0.20 |
 | Go runtime | go1.26.10 | Go-Runtime-LICENSE.txt | Go 工具链 LICENSE |

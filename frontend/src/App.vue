@@ -14,6 +14,8 @@ const ViewLoadError = defineComponent({
 const PanelView = defineAsyncComponent({ loader: () => import('./views/PanelView.vue'), errorComponent: ViewLoadError })
 const PetView = defineAsyncComponent({ loader: () => import('./views/PetView.vue'), errorComponent: ViewLoadError })
 const BubbleView = defineAsyncComponent({ loader: () => import('./views/BubbleView.vue'), errorComponent: ViewLoadError })
+// 托盘提示使用独立视图，不挂载宠物动画和业务详情。
+const TrayNoticeView = defineAsyncComponent({ loader: () => import('./views/TrayNoticeView.vue'), errorComponent: ViewLoadError })
 const TodoView = defineAsyncComponent({ loader: () => import('./views/TodoView.vue'), errorComponent: ViewLoadError })
 
 // 原生宿主明确指定窗口职责，浏览器预览默认打开信息面板。
@@ -27,6 +29,8 @@ onBeforeUnmount(() => store.dispose())
 <template>
   <PetView v-if="view === 'pet'" />
   <BubbleView v-else-if="view === 'bubble'" />
+  <!-- 托盘关键词消息不复用宠物动画视图。 -->
+  <TrayNoticeView v-else-if="view === 'tray-notice'" />
   <TodoView v-else-if="view === 'todo'" />
   <PanelView v-else />
 </template>

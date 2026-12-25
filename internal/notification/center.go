@@ -36,8 +36,9 @@ type Entry struct {
 	// Priority 允许快捷键详情等即时交互覆盖同类普通通知，零值使用 Kind 的默认优先级。
 	Priority int
 	// 详情截图只随本次内存通知流转，前端通过宿主的临时图片地址读取。
-	Screenshot       []byte `json:"-"`
-	ScreenshotFailed bool   `json:"-"`
+	Screenshot        []byte `json:"-"`
+	ScreenshotFailed  bool   `json:"-"`
+	ScreenshotPending bool   `json:"-"`
 }
 
 // Policy 区分勿扰计数与禁止补播；隐藏、休眠和关闭气泡的优先级高于勿扰。
@@ -85,9 +86,9 @@ type Center struct {
 func New() *Center { return &Center{seen: make(map[string]bool)} }
 
 // Update 摄入整批未见提醒；上下文切换只清展示状态，已见 ID 跨上下文保留以防初连历史重播。
-func (c *Center) Update(scope Scope, entries []Entry, policy Policy, now time.Time) {
+func (c *Center) Update(scope Scope, entries []Entry, policy Policy, now time.Time) []Entry {
 	if c.hasScope && scope.Generation < c.scope.Generation {
-		return
+		return nil
 	}
 	c.pruneSeen(now)
 	if !c.hasScope || c.scope != scope {
@@ -117,8 +118,14 @@ func (c *Center) Update(scope Scope, entries []Entry, policy Policy, now time.Ti
 		c.quietCount = 0
 		c.enqueue(c.summary(count, 0, "勿扰已结束，期间有 %d 条状态提醒。", now))
 	}
+	// 隐藏期间通用通知只交给托盘一次，仍由同一消费记录阻止恢复显示后的重播。
+	var tray []Entry
 	for _, entry := range entries {
 		item, fresh := c.consume(entry, now)
+		if fresh && policy.Hidden && !policy.Sleeping && !policy.BubbleDisabled && !policy.DoNotDisturb &&
+			entry.Kind != "pickup" && entry.Kind != "trigger" {
+			tray = append(tray, item.entry)
+		}
 		if !fresh || c.blocked() {
 			continue
 		}
@@ -130,6 +137,7 @@ func (c *Center) Update(scope Scope, entries []Entry, policy Policy, now time.Ti
 		}
 		c.enqueue(item)
 	}
+	return tray
 }
 
 // suspendActions 在窗口不可展示期间保留动作队列，恢复后逐项重播。
@@ -258,6 +266,30 @@ func (c *Center) activate(item queued, now time.Time) {
 		}
 		c.deadline = now.Add(duration)
 	}
+}
+
+// CompletePetDetail 只补齐当前连接尚在展示或排队的详情，从截图完成时开始计算完整阅读时长。
+func (c *Center) CompletePetDetail(scope Scope, entry Entry, now time.Time) bool {
+	if !c.hasScope || c.scope != scope || c.blocked() || c.policy.DoNotDisturb || !entry.IsPetDetail() || entry.ScreenshotPending {
+		return false
+	}
+	_, _ = c.Current(now)
+	if c.active != nil && c.active.entry.ID == entry.ID && c.active.entry.ScreenshotPending {
+		c.active.entry = entry
+		duration := displayTime
+		if entry.Duration > 0 {
+			duration = entry.Duration
+		}
+		c.deadline = now.Add(duration)
+		return true
+	}
+	for index := range c.pending {
+		if c.pending[index].entry.ID == entry.ID && c.pending[index].entry.ScreenshotPending {
+			c.pending[index].entry = entry
+			return true
+		}
+	}
+	return false
 }
 
 // OfferManual 接受本地状态或明确系统错误；普通点击不抢占命令和错误，系统错误可抢占低优先级。

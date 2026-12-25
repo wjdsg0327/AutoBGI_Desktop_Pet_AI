@@ -8,7 +8,7 @@ import (
 // layoutEntryBubble 在首次显示和工作区变化时重新计算布局，普通通知沿用原有的尺寸和摆放规则。
 func (d *DesktopService) layoutEntryBubble(bubble *application.WebviewWindow, entry notification.Entry, screens []*application.Screen) {
 	textHeight := bubbleHeightForKind(entry.Message, entry.Kind)
-	if len(entry.Screenshot) == 0 && !entry.ScreenshotFailed {
+	if len(entry.Screenshot) == 0 && !entry.ScreenshotFailed && !entry.ScreenshotPending {
 		// 同一窗口也用于普通台词，离开截图详情时恢复紧凑尺寸。
 		if width, height := bubble.Size(); width != 300 || height != textHeight {
 			bubble.SetSize(300, textHeight)

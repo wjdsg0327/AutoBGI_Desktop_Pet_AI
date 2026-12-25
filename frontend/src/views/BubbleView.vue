@@ -6,7 +6,7 @@ import { useAppStore } from '../stores/app'
 const store = useAppStore()
 // 每次查看使用独立图片地址，旧图片迟到的解码错误不会覆盖新截图。
 const failedImageUrl = ref('')
-const hasScreenshot = computed(() => Boolean(store.bubble.screenshotUrl || store.bubble.screenshotFailed))
+const hasScreenshot = computed(() => Boolean(store.bubble.screenshotUrl || store.bubble.screenshotFailed || store.bubble.screenshotPending))
 function onScreenshotError(event: Event) {
   const image = event.currentTarget as HTMLImageElement
   const url = image.getAttribute('src')
@@ -68,8 +68,9 @@ const runtimeProgress = computed(() => {
     <p v-else>{{ store.bubble.text }}</p>
     <!-- 状态与截图分别展示，任一读取失败时仍保留另一项。 -->
     <template v-if="hasScreenshot">
-      <small v-if="store.bubble.screenshotFailed || failedImageUrl === store.bubble.screenshotUrl" class="bubble-screenshot-error" role="status">桌面截图获取失败</small>
-      <img v-else :key="store.bubble.screenshotUrl" :src="store.bubble.screenshotUrl" class="bubble-screenshot" alt="当前 AutoBGI 所在电脑的桌面截图" draggable="false" @error="onScreenshotError">
+      <small v-if="store.bubble.screenshotPending" class="bubble-screenshot-error" role="status">正在获取桌面截图…</small>
+      <small v-else-if="store.bubble.screenshotFailed || failedImageUrl === store.bubble.screenshotUrl" class="bubble-screenshot-error" role="status">桌面截图获取失败</small>
+      <img v-else :key="store.bubble.screenshotUrl" :src="store.bubble.screenshotUrl" class="bubble-screenshot" alt="当前 AutoBGI 所在电脑的桌面截图" decoding="async" draggable="false" @error="onScreenshotError">
     </template>
   </main>
 </template>

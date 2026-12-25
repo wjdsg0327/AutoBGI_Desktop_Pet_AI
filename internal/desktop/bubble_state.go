@@ -23,6 +23,8 @@ type bubbleState struct {
 	entryID    string
 	version    uint64
 	suppressed bool
+	// 托盘待投递与气泡共用消费记录，作用域或显示策略变化后立即清理。
+	trayNotices []notification.Entry
 }
 
 // update 仅摄入本进程已持久保留展示尝试的提醒，恢复的历史永远不进入气泡队列。
@@ -34,16 +36,21 @@ func (b *bubbleState) update(state service.AppState, sleeping bool, now time.Tim
 	if scope.Generation < b.scope.Generation {
 		return b.advance(now)
 	}
+	if b.scope != scope || state.Preferences.Pet.Visible || sleeping ||
+		!state.Preferences.Notifications.Bubble || state.Preferences.Notifications.QuietHoursEnabled {
+		b.trayNotices = nil
+	}
 	b.scope = scope
 	entries := make([]notification.Entry, 0, len(state.Notifications))
 	for _, item := range state.Notifications {
 		entries = append(entries, notification.Entry{ID: item.ID, Kind: item.Kind, Message: item.Message, CreatedAt: item.CreatedAt})
 	}
-	b.center.Update(b.scope, entries, notification.Policy{
+	tray := b.center.Update(b.scope, entries, notification.Policy{
 		Hidden: !state.Preferences.Pet.Visible, Sleeping: sleeping,
 		BubbleDisabled: !state.Preferences.Notifications.Bubble, DoNotDisturb: state.Preferences.Notifications.QuietHoursEnabled,
 		QuietManaged: true, // 未读摘要由业务日志原子提交，展示层不能再生成第二条摘要。
 	}, now)
+	b.trayNotices = append(b.trayNotices, tray...)
 	return b.advance(now)
 }
 
@@ -68,6 +75,19 @@ func (b *bubbleState) offer(entry notification.Entry, now time.Time) bubblePlan 
 	}
 	b.center.OfferManual(b.scope, entry, now)
 	return b.advance(now)
+}
+
+// completePetDetail 在同一条详情内替换加载提示，排队中的结果不触发无关气泡重绘。
+func (b *bubbleState) completePetDetail(entry notification.Entry, now time.Time) (bubblePlan, bool) {
+	if b.center == nil || !b.center.CompletePetDetail(b.scope, entry, now) {
+		return bubblePlan{}, false
+	}
+	plan := b.advance(now)
+	if plan.entry.ID == entry.ID && !b.suppressed {
+		b.version++
+		plan.version, plan.changed = b.version, true
+	}
+	return plan, true
 }
 
 // offerTrigger 保留每次关键词命中的身份，供宿主在对应台词展示时播放动作。

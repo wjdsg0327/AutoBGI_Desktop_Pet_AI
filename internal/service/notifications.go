@@ -155,9 +155,9 @@ func (s *Service) notificationHistoryLocked() *NotificationHistory {
 	return result
 }
 
-// notificationDeliveryBlockedLocked 保留隐藏、休眠和关闭气泡时不积累补播的既有策略。
+// notificationDeliveryBlockedLocked 只阻断休眠、宿主禁播和关闭气泡；隐藏时由宿主改走托盘提示。
 func (s *Service) notificationDeliveryBlockedLocked() bool {
-	return s.notificationBlocked || s.sleepPaused || !s.config.Preferences.Pet.Visible || !s.config.Preferences.Notifications.Bubble
+	return s.notificationBlocked || s.sleepPaused || !s.config.Preferences.Notifications.Bubble
 }
 
 // safeNoticeMessage 仅截取已经由固定协议脱敏的展示事实，不持久保存原始响应或任意错误。

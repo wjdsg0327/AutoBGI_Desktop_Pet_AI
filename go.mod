@@ -9,6 +9,7 @@ toolchain go1.26.10
 
 require (
 	github.com/wailsapp/wails/v3 v3.0.0
+	golang.org/x/image v0.45.0
 	golang.org/x/sys v0.48.0
 )
 

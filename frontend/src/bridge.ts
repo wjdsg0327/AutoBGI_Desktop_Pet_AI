@@ -13,6 +13,8 @@ export interface NativePresentation {
   panelVisible?: boolean
   action?: string
   revision: number
+  trayNotice?: string
+  trayNoticeRevision?: number
   warning?: string
   recoveryShortcut?: unknown
   panelSection?: unknown

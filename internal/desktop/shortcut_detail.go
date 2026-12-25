@@ -44,7 +44,7 @@ func (d *DesktopService) beginPetDetail(shortcut bool) {
 	id := fmt.Sprintf("%s:%d", prefix, d.manualNoticeSequence)
 	ctx, cancel := context.WithCancel(context.Background())
 	d.detailID, d.detailCancel = id, cancel
-	scope := notificationScope(d.service.GetState())
+	scope := notificationScope(d.service.GetPetDetailState())
 	d.mu.Unlock()
 
 	// 两个详情入口都先收起代办圆圈或对话，并作废本次悬停计时，再开始取图。
@@ -58,9 +58,14 @@ func (d *DesktopService) beginPetDetail(shortcut bool) {
 	}
 	// UI 回调只提交仍属于当前请求的结果，旧连接和已取消的请求都不会发布图片。
 	go func() {
-		result := d.service.QueryPetDetail(ctx, scope.Generation)
+		publish := func(result service.PetDetailResult) {
+			if ctx.Err() == nil && !d.stopped() {
+				application.InvokeAsync(func() { d.commitPetDetail(id, scope, shortcut, result) })
+			}
+		}
+		result := d.service.QueryPetDetail(ctx, scope.Generation, publish)
 		if ctx.Err() == nil && !d.stopped() {
-			application.InvokeAsync(func() { d.commitPetDetail(id, scope, shortcut, result) })
+			publish(result)
 		}
 	}()
 }
@@ -69,13 +74,11 @@ func (d *DesktopService) beginPetDetail(shortcut bool) {
 func (d *DesktopService) commitPetDetail(id string, scope notification.Scope, shortcut bool, result service.PetDetailResult) {
 	now := time.Now()
 	d.mu.Lock()
-	state := d.service.GetState()
+	state := d.service.GetPetDetailState()
 	if d.stopped() || id != d.detailID || d.detailCancel == nil {
 		d.mu.Unlock()
 		return
 	}
-	d.detailCancel()
-	d.detailCancel = nil
 	if notificationScope(state) != scope {
 		// 切换期间的单击直接作废，快捷键继续显示提示并按时恢复隐藏。
 		if !d.shortcutDetailVisible {
@@ -84,12 +87,18 @@ func (d *DesktopService) commitPetDetail(id string, scope notification.Scope, sh
 		}
 		result = service.PetDetailResult{Text: "连接已变化，请重新点击查看"}
 	}
+	// 状态先显示时保留取消句柄，只有图片完成或失败才结束本次读取。
+	if !result.ScreenshotPending {
+		d.detailCancel()
+		d.detailCancel = nil
+	}
 	// 刷新范围和显隐策略，保留策略先行清除旧气泡产生的重绘请求。
 	updated := d.notices.update(d.visibleNotificationStateLocked(state), d.sleeping, now)
 	entry := notification.Entry{
 		ID: id, Kind: "manual", Message: result.Text,
 		Screenshot: result.JPEG, ScreenshotFailed: result.ScreenshotFailed,
-		CreatedAt: now.Format(time.RFC3339Nano),
+		ScreenshotPending: result.ScreenshotPending,
+		CreatedAt:         now.Format(time.RFC3339Nano),
 	}
 	if result.StatusOK {
 		entry.Kind = "status"
@@ -98,7 +107,11 @@ func (d *DesktopService) commitPetDetail(id string, scope notification.Scope, sh
 		entry.Duration = shortcutDetailDuration
 		entry.Priority = 6
 	}
-	plan := d.notices.offer(entry, now)
+	// 已展示的状态原位补图，不重新入队，也不复活已结束或已被新点击替换的详情。
+	plan, completed := d.notices.completePetDetail(entry, now)
+	if !completed {
+		plan = d.notices.offer(entry, now)
+	}
 	plan.changed = plan.changed || updated.changed
 	d.prepareBubbleLocked(plan)
 	d.mu.Unlock()
